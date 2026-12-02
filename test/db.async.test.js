@@ -391,6 +391,39 @@ describe('Database async', function () {
       assert.equal(doc3, null)
     })
 
+    for (const expireAfterSeconds of [0, 60]) {
+      it(`TTL indexes on nested fields expire documents with a TTL of ${expireAfterSeconds} seconds`, async () => {
+        await d.ensureIndexAsync({ fieldName: 'metadata.expiresAt', expireAfterSeconds })
+        await d.insertAsync([
+          { _id: 'expired', metadata: { expiresAt: new Date(0) } },
+          { _id: 'future', metadata: { expiresAt: new Date(Date.now() + 60000) } },
+          { _id: 'missing-parent' },
+          { _id: 'missing-field', metadata: {} },
+          { _id: 'null-parent', metadata: null },
+          { _id: 'scalar-parent', metadata: 'not an object' },
+          { _id: 'non-date', metadata: { expiresAt: 'not a date' } },
+          { _id: 'null-date', metadata: { expiresAt: null } }
+        ])
+
+        const expectedIds = ['future', 'missing-field', 'missing-parent', 'non-date', 'null-date', 'null-parent', 'scalar-parent']
+        assert.deepEqual((await d.findAsync({})).map(doc => doc._id).sort(), expectedIds)
+        assert.deepEqual(d.getAllData().map(doc => doc._id).sort(), expectedIds)
+        assert.equal(await d.findOneAsync({ 'metadata.expiresAt': new Date(0) }), null)
+      })
+    }
+
+    it('TTL indexes on positional array fields expire documents during an indexed query', async () => {
+      await d.ensureIndexAsync({ fieldName: 'events.0.expiresAt', expireAfterSeconds: 0 })
+      await d.insertAsync([
+        { _id: 'expired', events: [{ expiresAt: new Date(0) }] },
+        { _id: 'future', events: [{ expiresAt: new Date(Date.now() + 60000) }] },
+        { _id: 'empty-array', events: [] }
+      ])
+
+      assert.deepEqual(await d.findAsync({ 'events.0.expiresAt': new Date(0) }), [])
+      assert.deepEqual(d.getAllData().map(doc => doc._id).sort(), ['empty-array', 'future'])
+    })
+
     it('TTL indexes can expire multiple documents and only what needs to be expired', async () => {
       await d.ensureIndexAsync({ fieldName: 'exp', expireAfterSeconds: 0.2 })
       await d.insertAsync({ hello: 'world1', exp: new Date() })
