@@ -28,6 +28,67 @@ describe('Persistence async', function () {
     assert.equal(d.getAllData().length, 0)
   })
 
+  for (const compactBeforeLoad of [false, true]) {
+    it(`Restores TTL indexes from a ${compactBeforeLoad ? 'compacted' : 'non-compacted'} datafile`, async () => {
+      await d.ensureIndexAsync({ fieldName: 'expires', expireAfterSeconds: 0 })
+      await d.ensureIndexAsync({ fieldName: 'created', expireAfterSeconds: 3600 })
+      const past = new Date(Date.now() - 60000)
+      const future = new Date(Date.now() + 60000)
+      await d.insertAsync([
+        { _id: 'expired', expires: past },
+        { _id: 'future', expires: future },
+        { _id: 'recent', created: past },
+        { _id: 'old', created: new Date(0) },
+        { _id: 'no-date' }
+      ])
+      if (compactBeforeLoad) await d.compactDatafileAsync()
+
+      const reopened = new Datastore({ filename: testDb })
+      await reopened.loadDatabaseAsync()
+      assert.deepEqual((await reopened.findAsync({})).map(doc => doc._id).sort(), ['future', 'no-date', 'recent'])
+
+      // Loading compacts the file too, so verify the metadata survives another reopen.
+      await reopened.insertAsync({ _id: 'expired-again', expires: past })
+      const reopenedAgain = new Datastore({ filename: testDb })
+      await reopenedAgain.loadDatabaseAsync()
+      assert.deepEqual((await reopenedAgain.findAsync({})).map(doc => doc._id).sort(), ['future', 'no-date', 'recent'])
+    })
+  }
+
+  it('Preserves a TTL configured before loading a datafile with a regular index', async () => {
+    await d.ensureIndexAsync({ fieldName: 'expires' })
+    await d.insertAsync({ expires: new Date(0) })
+    await d.compactDatafileAsync()
+
+    const reopened = new Datastore({ filename: testDb })
+    const loading = reopened.loadDatabaseAsync()
+    await reopened.ensureIndexAsync({ fieldName: 'expires', expireAfterSeconds: 0 })
+    await loading
+    assert.deepEqual(await reopened.findAsync({}), [])
+  })
+
+  it('Does not expire documents after a TTL index is replaced by a regular index', async () => {
+    await d.ensureIndexAsync({ fieldName: 'expires', expireAfterSeconds: 0 })
+    const doc = await d.insertAsync({ expires: new Date(Date.now() - 60000) })
+    await d.removeIndexAsync('expires')
+    await d.ensureIndexAsync({ fieldName: 'expires' })
+    assert.deepEqual(await d.findAsync({}), [doc])
+
+    await d.compactDatafileAsync()
+    const reopened = new Datastore({ filename: testDb })
+    await reopened.loadDatabaseAsync()
+    assert.deepEqual(await reopened.findAsync({}), [doc])
+  })
+
+  it('Does not restore a TTL index removed while autoload is pending', async () => {
+    await d.ensureIndexAsync({ fieldName: 'expires', expireAfterSeconds: 0 })
+    const doc = await d.insertAsync({ expires: new Date(0) })
+
+    const reopened = new Datastore({ filename: testDb, autoload: true })
+    await reopened.removeIndexAsync('expires')
+    assert.deepEqual(await reopened.findAsync({}), [doc])
+  })
+
   it('Every line represents a document', async function () {
     const now = new Date()
     const rawData = model.serialize({ _id: '1', a: 2, ages: [1, 5, 12] }) + '\n' +
